@@ -1,0 +1,399 @@
+{
+  "generatedAt": "2026-12-19T14:00:00.000Z",
+  "maxAttempts": 3,
+  "outbox": {
+    "size": 5,
+    "pending": 3,
+    "deadLettered": 2,
+    "totalAttempts": 10
+  },
+  "entries": [
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1042",
+      "attempts": 3,
+      "lastError": "HTTP 500",
+      "lastAt": 1797678480000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1043",
+      "attempts": 3,
+      "lastError": "HTTP 500",
+      "lastAt": 1797682080000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1044",
+      "attempts": 2,
+      "lastError": "HTTP 503",
+      "lastAt": 1797683880000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1045",
+      "attempts": 1,
+      "lastError": "HTTP 500",
+      "lastAt": 1797686280000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-81",
+      "attempts": 1,
+      "lastError": "HTTP 503",
+      "lastAt": 1797675300000
+    }
+  ],
+  "attempts": [
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2000",
+      "ok": true,
+      "status": 200,
+      "at": 1797667500000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-70",
+      "ok": true,
+      "status": 200,
+      "at": 1797667680000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1039",
+      "ok": true,
+      "status": 200,
+      "at": 1797667920000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-71",
+      "ok": true,
+      "status": 200,
+      "at": 1797668280000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2001",
+      "ok": true,
+      "status": 200,
+      "at": 1797668400000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-70",
+      "ok": false,
+      "status": 500,
+      "at": 1797668880000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-70",
+      "ok": true,
+      "status": 200,
+      "at": 1797669180000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2002",
+      "ok": true,
+      "status": 200,
+      "at": 1797669300000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1040",
+      "ok": true,
+      "status": 200,
+      "at": 1797669720000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2003",
+      "ok": true,
+      "status": 200,
+      "at": 1797670200000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2004",
+      "ok": true,
+      "status": 200,
+      "at": 1797671100000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1041",
+      "ok": true,
+      "status": 200,
+      "at": 1797671280000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-72",
+      "ok": true,
+      "status": 200,
+      "at": 1797671400000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2005",
+      "ok": true,
+      "status": 200,
+      "at": 1797672000000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2006",
+      "ok": true,
+      "status": 200,
+      "at": 1797672900000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1042",
+      "ok": false,
+      "status": 500,
+      "at": 1797673080000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-73",
+      "ok": true,
+      "status": 200,
+      "at": 1797673200000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2007",
+      "ok": true,
+      "status": 200,
+      "at": 1797673800000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2008",
+      "ok": true,
+      "status": 200,
+      "at": 1797674700000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1042",
+      "ok": false,
+      "status": 500,
+      "at": 1797674880000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-81",
+      "ok": false,
+      "status": 503,
+      "at": 1797675300000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2009",
+      "ok": true,
+      "status": 200,
+      "at": 1797675600000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-74",
+      "ok": true,
+      "status": 200,
+      "at": 1797675900000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1043",
+      "ok": false,
+      "status": 500,
+      "at": 1797676080000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2010",
+      "ok": true,
+      "status": 200,
+      "at": 1797676500000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-75",
+      "ok": true,
+      "status": 200,
+      "at": 1797677100000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1044",
+      "ok": false,
+      "status": 502,
+      "at": 1797677280000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2011",
+      "ok": true,
+      "status": 200,
+      "at": 1797677400000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2012",
+      "ok": true,
+      "status": 200,
+      "at": 1797678300000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1042",
+      "ok": false,
+      "status": 500,
+      "at": 1797678480000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-76",
+      "ok": true,
+      "status": 200,
+      "at": 1797678720000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2013",
+      "ok": true,
+      "status": 200,
+      "at": 1797679200000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2014",
+      "ok": true,
+      "status": 200,
+      "at": 1797680100000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1043",
+      "ok": false,
+      "status": 500,
+      "at": 1797680280000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-77",
+      "ok": true,
+      "status": 200,
+      "at": 1797680520000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2015",
+      "ok": true,
+      "status": 200,
+      "at": 1797681000000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2016",
+      "ok": true,
+      "status": 200,
+      "at": 1797681900000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1043",
+      "ok": false,
+      "status": 500,
+      "at": 1797682080000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2017",
+      "ok": true,
+      "status": 200,
+      "at": 1797682800000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-78",
+      "ok": true,
+      "status": 200,
+      "at": 1797682920000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2018",
+      "ok": true,
+      "status": 200,
+      "at": 1797683700000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1044",
+      "ok": false,
+      "status": 503,
+      "at": 1797683880000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2019",
+      "ok": true,
+      "status": 200,
+      "at": 1797684600000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2020",
+      "ok": true,
+      "status": 200,
+      "at": 1797685500000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-79",
+      "ok": true,
+      "status": 200,
+      "at": 1797685800000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/billing",
+      "eventId": "evt-bill-1045",
+      "ok": false,
+      "status": 500,
+      "at": 1797686280000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2021",
+      "ok": true,
+      "status": 200,
+      "at": 1797686400000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2022",
+      "ok": true,
+      "status": 200,
+      "at": 1797687300000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/alerts",
+      "eventId": "evt-alert-80",
+      "ok": true,
+      "status": 200,
+      "at": 1797687600000
+    },
+    {
+      "endpoint": "https://hooks.acme.example/orders",
+      "eventId": "evt-ord-2023",
+      "ok": true,
+      "status": 200,
+      "at": 1797688200000
+    }
+  ]
+}
