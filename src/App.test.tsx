@@ -44,6 +44,30 @@ describe("Hookscope dashboard (incident fixture)", () => {
     expect(items[0]).toHaveTextContent("HTTP 500");
   });
 
+  it("renders the SLO burn-rate panel with the global alert firing", () => {
+    const { container } = render(<App />);
+    expect(screen.getByRole("heading", { name: "SLO burn-rate alerts" })).toBeInTheDocument();
+    expect(screen.getByText(/pages only when both the 1h and 6h windows burn above 2×/)).toBeInTheDocument();
+    const global = container.querySelector('[data-scope="global"]');
+    expect(global).toHaveAttribute("data-status", "firing");
+    expect(global).toHaveTextContent("Firing");
+    expect(global).toHaveTextContent("1h burn 14.3× (1 failed / 7 attempts)");
+    expect(global).toHaveTextContent("6h burn 22.0× (11 failed / 50 attempts)");
+  });
+
+  it("shows billing as insufficient-data and alerts held by the dual-window rule", () => {
+    const { container } = render(<App />);
+    const billing = container.querySelector('[data-scope="https://hooks.acme.example/billing"]');
+    expect(billing).toHaveAttribute("data-status", "insufficient-data");
+    expect(billing).toHaveTextContent("Insufficient data");
+    expect(billing).toHaveTextContent("6h burn 75.0× (9 failed / 12 attempts)");
+    const alerts = container.querySelector('[data-scope="https://hooks.acme.example/alerts"]');
+    expect(alerts).toHaveAttribute("data-status", "ok");
+    expect(alerts).toHaveTextContent("dual-window rule holds the page");
+    const orders = container.querySelector('[data-scope="https://hooks.acme.example/orders"]');
+    expect(orders).toHaveAttribute("data-status", "ok");
+  });
+
   it("switches to the empty snapshot and shows the no-traffic state", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -51,6 +75,7 @@ describe("Hookscope dashboard (incident fixture)", () => {
     expect(screen.getByRole("heading", { name: "No delivery attempts in this snapshot" })).toBeInTheDocument();
     expect(screen.queryByText("78.0%")).not.toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "SLO burn-rate alerts" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Incident fixture" }));
     expect(screen.getByText("78.0%")).toBeInTheDocument();
   });

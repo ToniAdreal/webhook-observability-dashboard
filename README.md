@@ -1,6 +1,6 @@
 # webhook-observability-dashboard
 
-**Hookscope** — a webhook delivery observability dashboard built with **React + Vite + TypeScript**. It renders delivery health from a stats snapshot: overall success rate, retrying vs dead-lettered counts, per-endpoint health, an hourly success-rate sparkline, and the most recent failures.
+**Hookscope** — a webhook delivery observability dashboard built with **React + Vite + TypeScript**. It renders delivery health from a stats snapshot: overall success rate, retrying vs dead-lettered counts, per-endpoint health, an hourly success-rate sparkline, the most recent failures, and multi-window SLO burn-rate alerts that page only when both a short and a long window burn above threshold.
 
 The snapshot shape deliberately matches the outbox observability surface of the sibling state-machine repos (`escrow-state-machine-ts`, `dataquest-task-lifecycle`), so the dashboard reads the same numbers those systems already produce.
 
@@ -10,6 +10,7 @@ The snapshot shape deliberately matches the outbox observability surface of the 
 - **Honest empty-window semantics** — a window with no attempts has a `null` success rate rendered as "—", never 0%. "No traffic" and "all traffic failed" are different operational facts.
 - **Snapshot cross-check** — the declared outbox stats (`size / pending / deadLettered / totalAttempts`) are re-derived from the tracked entries and compared. A snapshot that disagrees with itself renders a visible warning instead of silently wrong numbers.
 - **Explainable endpoint health** — `failing` (≥3 failures in a row right now, or a dead letter while still failing), `degraded` (rate under 95%, a trailing failure, or a recovered dead letter), `healthy`, `unknown` (in the outbox but no attempts in window). Worst first, so the incident is the first row.
+- **Multi-window SLO burn-rate alerts** — a pure alerting engine (`src/lib/alerts.ts`) computes error-budget burn rates over 1h and 6h windows per endpoint and globally, and fires only when both windows burn above threshold. Sparse windows report `insufficient-data` instead of paging on one sample, and a lifecycle reducer (`advanceAlertState`) carries firing → resolved transitions with their window evidence.
 - **Fail-closed input validation** — `validateSnapshot()` rejects malformed JSON with a `TypeError` naming the offending path (`attempts[3].ok`), because rendering half-valid observability data during an incident is worse than rendering an error.
 
 ## The bundled incident fixture
@@ -45,6 +46,31 @@ interface DeliveryStatsSnapshot {
 
 The dashboard is fixture-driven. To watch real deliveries, serve the snapshot shape above from your webhook sender (the sibling outboxes already expose `stats()`, `pending()`, and `deadLetter()` — one endpoint that assembles those plus your attempt log is enough) and replace the fixture import in `src/fixtures/index.ts` with a `fetch` + `validateSnapshot()` call. No component changes are needed: everything downstream consumes the validated snapshot.
 
+## SLO burn-rate alerts
+
+The alert panel answers the question the health table cannot: *is the error budget burning fast enough to page someone?* For an SLO target of 99.0% the allowed error rate (the budget) is 1%, so a window with a 5% observed error rate burns at **5×** — it spends the budget five times faster than the SLO allows. Burn rate is `observed error rate / (1 - sloTarget)`, computed per window from the raw attempt log.
+
+One window makes a poor pager, so the engine follows multi-window practice: it fires only when **both** windows burn strictly above the threshold at the same evaluation instant (the snapshot's `generatedAt`). A single window over the line is shown as evidence with the reason the page was held, never as a firing alert. Windows are `(now - windowMs, now]`, and each window needs a minimum sample count before it can support any verdict:
+
+| Knob | Default | Meaning |
+| --- | --- | --- |
+| `sloTarget` | 0.99 | Success-rate SLO; the budget is `1 - sloTarget` |
+| `burnThreshold` | 2 | Both windows must burn strictly above this |
+| `shortWindowMs` / `longWindowMs` | 1h / 6h | Recency confirmer / statistical mass |
+| `minShortSamples` / `minLongSamples` | 2 / 10 | Sparse windows report `insufficient-data` |
+
+### Worked example: the incident fixture at 14:00 UTC
+
+| Scope | 1h burn (failed/total) | 6h burn (failed/total) | Verdict |
+| --- | ---: | ---: | --- |
+| All endpoints | 14.3× (1/7) | 22.0× (11/50) | **Firing** — both windows above 2× |
+| `hooks.acme.example/billing` | 100.0× (1/1) | 75.0× (9/12) | Insufficient data — the last hour holds a single attempt, and sparse windows never page |
+| `hooks.acme.example/alerts` | 0.0× (0/2) | 14.3× (2/14) | OK — the 6h window is over but the endpoint recovered; the dual-window rule holds the page |
+| `hooks.acme.example/orders` | 0.0× (0/4) | 0.0× (0/24) | OK |
+
+Billing is the instructive row: its 6h burn is extreme and the health table correctly marks it failing on consecutive failures, but the alert engine refuses to page on a one-sample hour. The global alert fires instead, on evidence that can carry the verdict. For streaming callers, `advanceAlertState(previous, evaluation)` folds each new snapshot into a firing/resolved lifecycle: an ok evaluation resolves a firing alert, and an insufficient-data evaluation holds it — absence of evidence is not recovery.
+
+
 ## Architecture
 
 ```mermaid
@@ -52,6 +78,8 @@ flowchart LR
   JSON[delivery-stats.json<br/>or live stats endpoint] --> Validate[validateSnapshot<br/>fail-closed]
   Validate --> Stats[src/lib/stats.ts<br/>pure aggregation]
   Stats --> Summary[Summary cards]
+  Validate --> Alerts[src/lib/alerts.ts<br/>SLO burn-rate engine]
+  Alerts --> Panel[SLO alert panel]
   Stats --> Spark[Sparkline<br/>hourly buckets]
   Stats --> Table[Endpoint health table]
   Stats --> Failures[Recent failures]
@@ -70,9 +98,11 @@ npm run dev     # local dev server
 
 - **Static fixture, no live connection.** The bundled data is a hand-built incident scenario, not production traffic. The live adaptation point is documented above but not wired.
 - **Health thresholds are heuristics**, chosen to be explainable in an incident review (95% rate, 3-in-a-row), not tuned against real traffic. They are constants in one function, easy to change.
-- **Client-side only.** There is no auth, no persistence, and no alerting; this is a read-only observability view, not an incident-management system.
+- **Static alert evaluation, not a paging system.** Alerts are evaluated once per snapshot at its `generatedAt` instant; there is no streaming evaluation, notification delivery, silencing, or escalation. The lifecycle reducer is the seam a streaming caller would drive per snapshot.
+- **Alert defaults are webhook-scale heuristics.** A 2-sample floor for the 1h window suits low-volume senders where the 6h window carries the statistical mass; high-traffic senders should raise `minShortSamples`/`minLongSamples` and retune `burnThreshold` against their own paging history. The defaults are constants in one options object, not tuned against production traffic.
+- **Client-side only.** There is no auth and no persistence; this is a read-only observability view, not an incident-management system.
 - **Hourly buckets are fixed** in the demo shell (`BUCKET_MS` in `App.tsx`); the bucketing function itself takes any width and is tested at boundaries.
 
 ## Tests
 
-`npm test` runs 31 tests covering: success-rate denominator and empty-window semantics, outbox derivation at the `maxAttempts` boundary, declared-vs-derived cross-check mismatches, endpoint health classification (sustained 5xx, recovery reset, outbox-only endpoints, dead-letter escalation), epoch-aligned bucketing with gap filling, sparkline geometry, deterministic recent-failure ordering, snapshot validation error paths, fixture internal consistency, and React Testing Library rendering (KPIs, failing-row highlight, sparkline labelling, dataset switching to the empty state).
+`npm test` runs 61 tests covering: success-rate denominator and empty-window semantics, outbox derivation at the `maxAttempts` boundary, declared-vs-derived cross-check mismatches, endpoint health classification (sustained 5xx, recovery reset, outbox-only endpoints, dead-letter escalation), epoch-aligned bucketing with gap filling, sparkline geometry, deterministic recent-failure ordering, snapshot validation error paths, fixture internal consistency, SLO burn-rate math against hand-computed values, the dual-window firing rule (both-over fires, single-window holds, exact-threshold boundary), sparse-window guards, the firing/resolved lifecycle reducer, fixture alert verdicts, and React Testing Library rendering (KPIs, failing-row highlight, sparkline labelling, SLO panel verdicts, dataset switching to the empty state).

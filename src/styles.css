@@ -284,3 +284,50 @@ body {
   font-size: 13px;
   margin-top: 24px;
 }
+
+.alert-meta {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+
+.alert-rows {
+  display: grid;
+  gap: 8px;
+}
+
+.alert-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.alert-row.alert-firing {
+  background: var(--failing-soft);
+  border-color: var(--failing);
+}
+
+.alert-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.alert-scope {
+  font-weight: 600;
+  font-size: 13px;
+  word-break: break-all;
+}
+
+.alert-evidence {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.alert-reason {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}

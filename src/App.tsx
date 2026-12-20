@@ -8,7 +8,9 @@ import {
   summarizeAttempts,
   type DeliveryStatsSnapshot,
 } from "./lib/stats";
+import { evaluateSloAlerts } from "./lib/alerts";
 import { emptySnapshot, incidentSnapshot } from "./fixtures";
+import { AlertPanel } from "./components/AlertPanel";
 import { EndpointTable } from "./components/EndpointTable";
 import { Sparkline } from "./components/Sparkline";
 
@@ -34,6 +36,7 @@ export default function App() {
   const buckets = useMemo(() => bucketAttempts(snapshot.attempts, BUCKET_MS), [snapshot]);
   const failures = useMemo(() => recentFailures(snapshot.attempts, 5), [snapshot]);
   const crossCheck = useMemo(() => crossCheckOutbox(snapshot), [snapshot]);
+  const alerts = useMemo(() => evaluateSloAlerts(snapshot), [snapshot]);
   const hasTraffic = summary.total > 0;
 
   return (
@@ -119,6 +122,8 @@ export default function App() {
               <p className="card-note">event pairs that exhausted retries and need a human</p>
             </article>
           </section>
+
+          <AlertPanel report={alerts} />
 
           <section className="panel" aria-labelledby="trend-heading">
             <h2 id="trend-heading">Success rate by hour (UTC)</h2>
