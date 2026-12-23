@@ -29,6 +29,16 @@
  * - `ok` and `insufficient-data` never notify. Sparse data held a
  *   firing alert in the lifecycle reducer; it must not page, and
  *   it must not announce a recovery it cannot evidence.
+ *
+ * Silences (`silences.ts`) layer on top: an active silence whose
+ * matcher covers the notification suppresses it with reason
+ * `silence` — distinguishable from `cooldown` in every count —
+ * without touching the cooldown clocks, so delivery resumes the
+ * instant the silence expires. Alert state itself is never
+ * silenced: evaluation and the lifecycle reducer run exactly as
+ * they would without a silence, and a silenced `resolved` still
+ * closes the episode (its clocks reset) even when the recovery
+ * notification itself is suppressed.
  */
 
 import {
@@ -37,6 +47,11 @@ import {
   type AlertLifecycleState,
   type ScopeAlert,
 } from "./alerts";
+import {
+  matchingSilences,
+  validateSilences,
+  type AlertSilence,
+} from "./silences";
 
 export type AlertNotificationKind = "firing" | "escalated" | "resolved";
 
@@ -60,16 +75,26 @@ export interface AlertTransition {
   /** Transition instant, ms since epoch. Batches must be chronological. */
   at: number;
   evidence: ScopeAlert;
+  /** Alert name for silence matching. Default "slo-burn-rate". */
+  alertName?: string;
+  /** Labels for silence matching (e.g. { team: "payments" }). */
+  labels?: Readonly<Record<string, string>>;
 }
 
 /** Adapt a lifecycle reducer result into a planner transition. */
-export function transitionFromLifecycle(lifecycle: AlertLifecycle, at: number): AlertTransition {
+export function transitionFromLifecycle(
+  lifecycle: AlertLifecycle,
+  at: number,
+  identity: { alertName?: string; labels?: Readonly<Record<string, string>> } = {},
+): AlertTransition {
   return {
     scope: lifecycle.evidence.scope,
     from: lifecycle.previous,
     to: lifecycle.state,
     at,
     evidence: lifecycle.evidence,
+    ...(identity.alertName === undefined ? {} : { alertName: identity.alertName }),
+    ...(identity.labels === undefined ? {} : { labels: identity.labels }),
   };
 }
 
@@ -78,8 +103,10 @@ export interface AlertNotificationState {
   lastNotifiedAt: Partial<Record<AlertNotificationKind, number>>;
   /** Cumulative delivered notifications for this scope. */
   delivered: number;
-  /** Cumulative cooldown-suppressed notifications for this scope. */
+  /** Cumulative suppressed notifications (cooldown + silence). */
   suppressed: number;
+  /** Cumulative silence-suppressed notifications for this scope. */
+  silenced: number;
 }
 
 /** Per-scope planner state, threaded from batch to batch by the caller. */
@@ -106,9 +133,16 @@ export interface SuppressedNotification {
   scope: string;
   kind: AlertNotificationKind;
   at: number;
-  reason: "cooldown";
-  /** When the blocking notification was delivered. */
-  lastNotifiedAt: number;
+  /** Why delivery was suppressed: reminder cooldown, or an active silence. */
+  reason: "cooldown" | "silence";
+  /** Cooldown only: when the blocking notification was delivered. */
+  lastNotifiedAt?: number;
+  /** Silence only: the first matching silence that suppressed this. */
+  silenceId?: string;
+  /** Silence only: when that silence expires and delivery resumes. */
+  silenceEndsAt?: number;
+  /** Silence only: maintenance window the silence came from, if any. */
+  maintenanceWindowId?: string;
   /** Ms until a repeat of this kind would be delivered. */
   retryAfterMs: number;
 }
@@ -119,7 +153,7 @@ export interface NotificationPlan {
   /** State to pass to the next batch. The input state is not mutated. */
   state: NotificationState;
   /** Counts for this batch only; cumulative counts live in `state`. */
-  counts: { delivered: number; suppressed: number };
+  counts: { delivered: number; suppressed: number; silenced: number };
 }
 
 export interface NotificationOptions {
@@ -135,6 +169,22 @@ export interface NotificationOptions {
    * URL before wiring a real sink.
    */
   dashboardUrl?: string;
+  /**
+   * Active silences / maintenance-window silences to honour.
+   * A notification matched by an active silence is suppressed
+   * with reason `silence` and counted separately; the cooldown
+   * clocks are not touched, so the first evaluation at or after
+   * expiry delivers. See `silences.ts`.
+   */
+  silences?: readonly AlertSilence[];
+  /**
+   * Whether silences also suppress `resolved` notifications.
+   * Default true (a maintenance window stays quiet end to
+   * end). Set false when recovery news should always deliver,
+   * even mid-window. Either way a silenced resolved still
+   * closes the episode and resets the cooldown clocks.
+   */
+  silenceResolved?: boolean;
 }
 
 export const DEFAULT_COOLDOWN_MS = 30 * 60_000;
@@ -224,6 +274,8 @@ function cloneState(state: NotificationState): NotificationState {
       entry.delivered < 0 ||
       !Number.isInteger(entry.suppressed) ||
       entry.suppressed < 0 ||
+      (entry.silenced !== undefined &&
+        (!Number.isInteger(entry.silenced) || entry.silenced < 0)) ||
       entry.lastNotifiedAt === null ||
       typeof entry.lastNotifiedAt !== "object"
     ) {
@@ -240,6 +292,9 @@ function cloneState(state: NotificationState): NotificationState {
       lastNotifiedAt: { ...entry.lastNotifiedAt },
       delivered: entry.delivered,
       suppressed: entry.suppressed,
+      // Prior state written before silences existed has no
+      // silenced counter; it reads as zero, not as malformed.
+      silenced: entry.silenced ?? 0,
     };
   }
   return copy;
@@ -257,6 +312,19 @@ function validateTransition(t: AlertTransition, index: number): void {
   }
   if (!TRANSITION_STATES.includes(t.to)) {
     throw new RangeError(`planNotifications: transitions[${index}].to is not a known state: ${t.to}`);
+  }
+  if (t.alertName !== undefined && (typeof t.alertName !== "string" || t.alertName.length === 0)) {
+    throw new RangeError(`planNotifications: transitions[${index}].alertName must be a non-empty string`);
+  }
+  if (t.labels !== undefined) {
+    if (t.labels === null || typeof t.labels !== "object" || Array.isArray(t.labels)) {
+      throw new RangeError(`planNotifications: transitions[${index}].labels must be an object`);
+    }
+    for (const [key, value] of Object.entries(t.labels)) {
+      if (typeof value !== "string") {
+        throw new RangeError(`planNotifications: transitions[${index}].labels.${key} must be a string`);
+      }
+    }
   }
   if (t.evidence === null || typeof t.evidence !== "object" || t.evidence.scope !== t.scope) {
     throw new RangeError(
@@ -282,6 +350,8 @@ export function planNotifications(
     );
   }
   const dashboardUrl = resolveDashboardUrl(options.dashboardUrl);
+  const silences = validateSilences(options.silences ?? []);
+  const silenceResolved = options.silenceResolved ?? true;
   const state = cloneState(priorState);
   const notifications: AlertNotification[] = [];
   const suppressed: SuppressedNotification[] = [];
@@ -305,7 +375,50 @@ export function planNotifications(
     }
     if (kind === null) return;
 
-    const entry = (state[t.scope] ??= { lastNotifiedAt: {}, delivered: 0, suppressed: 0 });
+    const entry = (state[t.scope] ??= {
+      lastNotifiedAt: {},
+      delivered: 0,
+      suppressed: 0,
+      silenced: 0,
+    });
+
+    // Silence gate, before cooldown: operator intent outranks
+    // reminder spacing, and the reason must say so. A silenced
+    // notification never sets a cooldown clock, so the first
+    // evaluation at expiry (exactly endsAt counts as expired)
+    // delivers instead of waiting out a phantom cooldown.
+    if (kind !== "resolved" || silenceResolved) {
+      const [silence] = matchingSilences(silences, {
+        scope: t.scope,
+        kind,
+        at: t.at,
+        alertName: t.alertName,
+        labels: t.labels,
+      });
+      if (silence !== undefined) {
+        entry.suppressed++;
+        entry.silenced++;
+        suppressed.push({
+          scope: t.scope,
+          kind,
+          at: t.at,
+          reason: "silence",
+          silenceId: silence.id,
+          silenceEndsAt: silence.endsAt,
+          ...(silence.maintenanceWindowId === undefined
+            ? {}
+            : { maintenanceWindowId: silence.maintenanceWindowId }),
+          retryAfterMs: silence.endsAt - t.at,
+        });
+        if (kind === "resolved") {
+          // The episode still closes: state advances under a
+          // silence, only the notification is held.
+          delete entry.lastNotifiedAt.firing;
+          delete entry.lastNotifiedAt.escalated;
+        }
+        return;
+      }
+    }
 
     // Cooldown gate. Resolved always delivers (recovery news is
     // never stale); firing/escalated check only their own kind's
@@ -351,7 +464,11 @@ export function planNotifications(
     notifications,
     suppressed,
     state,
-    counts: { delivered: notifications.length, suppressed: suppressed.length },
+    counts: {
+      delivered: notifications.length,
+      suppressed: suppressed.length,
+      silenced: suppressed.filter((entry) => entry.reason === "silence").length,
+    },
   };
 }
 

@@ -1,6 +1,6 @@
 # webhook-observability-dashboard
 
-**Hookscope** — a webhook delivery observability dashboard built with **React + Vite + TypeScript**. It renders delivery health from a stats snapshot: overall success rate, retrying vs dead-lettered counts, per-endpoint health, an hourly success-rate sparkline, the most recent failures, multi-window SLO burn-rate alerts that page only when both a short and a long window burn above threshold, and cooldown-aware alert notification dispatch with Slack-shaped payloads.
+**Hookscope** — a webhook delivery observability dashboard built with **React + Vite + TypeScript**. It renders delivery health from a stats snapshot: overall success rate, retrying vs dead-lettered counts, per-endpoint health, an hourly success-rate sparkline, the most recent failures, multi-window SLO burn-rate alerts that page only when both a short and a long window burn above threshold, cooldown-aware alert notification dispatch with Slack-shaped payloads, and scoped alert silences with maintenance windows that hold pages without hiding alert state.
 
 The snapshot shape deliberately matches the outbox observability surface of the sibling state-machine repos (`escrow-state-machine-ts`, `dataquest-task-lifecycle`), so the dashboard reads the same numbers those systems already produce.
 
@@ -12,6 +12,7 @@ The snapshot shape deliberately matches the outbox observability surface of the 
 - **Explainable endpoint health** — `failing` (≥3 failures in a row right now, or a dead letter while still failing), `degraded` (rate under 95%, a trailing failure, or a recovered dead letter), `healthy`, `unknown` (in the outbox but no attempts in window). Worst first, so the incident is the first row.
 - **Multi-window SLO burn-rate alerts** — a pure alerting engine (`src/lib/alerts.ts`) computes error-budget burn rates over 1h and 6h windows per endpoint and globally, and fires only when both windows burn above threshold. Sparse windows report `insufficient-data` instead of paging on one sample, and a lifecycle reducer (`advanceAlertState`) carries firing → resolved transitions with their window evidence.
 - **Alert notification dispatch** — a pure planner (`src/lib/notifications.ts`) turns alert lifecycle transitions into deliveries: entering `firing` notifies, repeat firing inside the cooldown (default 30m) is suppressed and counted, `escalated` bypasses the firing cooldown, and `resolved` notifies once and closes the episode. Payloads are Slack-shaped (plain-text fallback + Block Kit evidence blocks, golden-tested) and delivery goes through an injected sink — an in-memory outbox in the demo, a Slack webhook POST in a real deployment.
+- **Alert silences & maintenance windows** — scoped, expiring silences (`src/lib/silences.ts`) match notifications by alert name, scope, kind, and labels, and suppress them with a `silence` reason counted separately from cooldown. A maintenance window expands into per-scope (or all-scopes) silences that expire with the window, and a post-window summary recomputes what fired, what was silenced, and what still delivered. Alert evaluation never sees the silence: a silenced scope still shows its real verdict.
 - **Fail-closed input validation** — `validateSnapshot()` rejects malformed JSON with a `TypeError` naming the offending path (`attempts[3].ok`), because rendering half-valid observability data during an incident is worse than rendering an error.
 
 ## The bundled incident fixture
@@ -86,6 +87,23 @@ Each delivery carries a Slack-shaped payload: a `[FIRING] All endpoints — burn
 
 Worked planner example (one scope, 30m cooldown): firing at 14:00 delivers; still firing at 14:10 is suppressed (`retryAfterMs` 20m, suppression counted in state); escalated at 14:15 delivers despite the firing cooldown; resolved at 14:40 delivers and resets the clocks, so a refire at 14:50 pages immediately as a new episode.
 
+### Silences and maintenance windows
+
+Planned work should not page anyone, and nobody should have to remember to un-silence afterwards. A silence (`createSilence`) carries a matcher — alert names, scopes (`"*"` for all), notification kinds, labels; every configured dimension must match — plus `startsAt`/`endsAt`, `createdBy`, and `reason`. It is active on the half-open interval `[startsAt, endsAt)`, so it expires by itself and a notification at exactly `endsAt` delivers. Pass silences to the planner as `options.silences`:
+
+| Situation | Result |
+| --- | --- |
+| Firing/escalated matched by an active silence | Suppressed with `reason: "silence"`, the silence id and expiry recorded, counted separately from cooldown (`counts.silenced`, per-scope `state.silenced`); cooldown clocks untouched, so the first evaluation at expiry delivers |
+| Scope/name/kind/labels do not match | Delivered as usual — a billing silence never holds the global page |
+| Resolved matched by an active silence | Suppressed by default (`silenceResolved: true`); set it false to always deliver recovery news. Either way the episode still closes and the cooldown clocks reset |
+| Both silence and cooldown apply | Reported as `silence` — operator intent outranks reminder spacing |
+
+Alert state is never silenced: evaluation and `advanceAlertState` know nothing about silences, so a silenced endpoint still renders its real firing/insufficient-data verdict in the SLO panel. Only the page is held.
+
+A maintenance window (`createMaintenanceWindow`) is the batch form: one declaration with an optional scope list expands into one tagged silence per scope (or a single all-scopes silence), all expiring with the window. `summarizeMaintenanceWindow(window, transitions, plan)` then recomputes the post-window report from the transitions and the plan itself — transitions observed, firing/escalated/resolved counts, scopes affected, notifications this window silenced, and anything that still delivered inside it — so the summary cannot disagree with the plan it summarises.
+
+Worked maintenance-night example (all scopes, 22:00–00:00): firing at 22:10, escalated at 22:20, and resolved at 23:30 are all suppressed with the window id attached; the summary reports 3 transitions in window, 3 silenced, 0 delivered; a refire at 00:10 pages immediately because the window expired on its own. The dashboard demo shows the panel form: an active billing silence, an alerts silence expiring soon, an expired orders silence, and tonight's scheduled all-scopes window — none matching the global scope, so the global firing page still delivers.
+
 ## Architecture
 
 ```mermaid
@@ -97,6 +115,8 @@ flowchart LR
   Alerts --> Panel[SLO alert panel]
   Alerts --> Notify[src/lib/notifications.ts<br/>cooldown planner + Slack payloads]
   Notify --> Outbox[Notification outbox panel<br/>in-memory sink]
+  Silences[src/lib/silences.ts<br/>silences + maintenance windows] --> Notify
+  Silences --> SilencePanel[Silence panel<br/>active / expiring / expired]
   Stats --> Spark[Sparkline<br/>hourly buckets]
   Stats --> Table[Endpoint health table]
   Stats --> Failures[Recent failures]
@@ -115,11 +135,11 @@ npm run dev     # local dev server
 
 - **Static fixture, no live connection.** The bundled data is a hand-built incident scenario, not production traffic. The live adaptation point is documented above but not wired.
 - **Health thresholds are heuristics**, chosen to be explainable in an incident review (95% rate, 3-in-a-row), not tuned against real traffic. They are constants in one function, easy to change.
-- **Static alert evaluation, demo notification sink.** Alerts are evaluated once per snapshot at its `generatedAt` instant; there is no streaming evaluation or silencing. The notification planner, cooldown rules, and Slack-shaped payloads are real and tested, but the demo sink is an in-memory outbox — no Slack message, email, or page is actually sent. A real deployment threads planner state across snapshots and implements the sink as a webhook POST; `escalated` is a transition state callers may layer on, not something the burn-rate engine emits by itself.
+- **Static alert evaluation, demo notification sink.** Alerts are evaluated once per snapshot at its `generatedAt` instant; there is no streaming evaluation, and silences are in-memory declarations evaluated against each snapshot instant — no persistence, no approval workflow, and no real on-call system (PagerDuty/Alertmanager) integration; a real deployment stores silences server-side and threads them into the planner the same way. The notification planner, cooldown rules, and Slack-shaped payloads are real and tested, but the demo sink is an in-memory outbox — no Slack message, email, or page is actually sent. A real deployment threads planner state across snapshots and implements the sink as a webhook POST; `escalated` is a transition state callers may layer on, not something the burn-rate engine emits by itself.
 - **Alert defaults are webhook-scale heuristics.** A 2-sample floor for the 1h window suits low-volume senders where the 6h window carries the statistical mass; high-traffic senders should raise `minShortSamples`/`minLongSamples` and retune `burnThreshold` against their own paging history. The defaults are constants in one options object, not tuned against production traffic.
 - **Client-side only.** There is no auth and no persistence; this is a read-only observability view, not an incident-management system.
 - **Hourly buckets are fixed** in the demo shell (`BUCKET_MS` in `App.tsx`); the bucketing function itself takes any width and is tested at boundaries.
 
 ## Tests
 
-`npm test` runs 77 tests covering: success-rate denominator and empty-window semantics, outbox derivation at the `maxAttempts` boundary, declared-vs-derived cross-check mismatches, endpoint health classification (sustained 5xx, recovery reset, outbox-only endpoints, dead-letter escalation), epoch-aligned bucketing with gap filling, sparkline geometry, deterministic recent-failure ordering, snapshot validation error paths, fixture internal consistency, SLO burn-rate math against hand-computed values, the dual-window firing rule (both-over fires, single-window holds, exact-threshold boundary), sparse-window guards, the firing/resolved lifecycle reducer, fixture alert verdicts, notification trigger/cooldown/escalation/recovery rules with suppression counting, the golden Slack payload, sink dispatch order and error propagation, and React Testing Library rendering (KPIs, failing-row highlight, sparkline labelling, SLO panel verdicts, notification outbox delivery, dataset switching to the empty state).
+`npm test` runs 100 tests covering: success-rate denominator and empty-window semantics, outbox derivation at the `maxAttempts` boundary, declared-vs-derived cross-check mismatches, endpoint health classification (sustained 5xx, recovery reset, outbox-only endpoints, dead-letter escalation), epoch-aligned bucketing with gap filling, sparkline geometry, deterministic recent-failure ordering, snapshot validation error paths, fixture internal consistency, SLO burn-rate math against hand-computed values, the dual-window firing rule (both-over fires, single-window holds, exact-threshold boundary), sparse-window guards, the firing/resolved lifecycle reducer, fixture alert verdicts, notification trigger/cooldown/escalation/recovery rules with suppression counting, silence matching by name/scope/kind/labels with exact-expiry delivery and silence-vs-cooldown reason separation, maintenance-window expansion and summary recounts, the golden Slack payload, sink dispatch order and error propagation, and React Testing Library rendering (KPIs, failing-row highlight, sparkline labelling, SLO panel verdicts, notification outbox delivery, silence lifecycle buckets, dataset switching to the empty state).

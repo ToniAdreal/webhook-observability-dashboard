@@ -9,6 +9,8 @@ import {
   type AlertTransition,
   type AlertTransitionState,
 } from "./notifications";
+import { advanceAlertState } from "./alerts";
+import { createMaintenanceWindow, createSilence, summarizeMaintenanceWindow } from "./silences";
 
 const T0 = Date.parse("2026-12-23T14:00:00.000Z");
 const MIN = 60_000;
@@ -59,7 +61,7 @@ describe("planNotifications trigger rules", () => {
       transition("ok", "insufficient-data", T0 + MIN),
       transition("insufficient-data", "firing", T0 + 2 * MIN),
     ]);
-    expect(plan.counts).toEqual({ delivered: 1, suppressed: 0 });
+    expect(plan.counts).toEqual({ delivered: 1, suppressed: 0, silenced: 0 });
     expect(plan.notifications[0].kind).toBe("firing");
     expect(plan.notifications[0].id).toBe(`global:firing:${T0 + 2 * MIN}`);
   });
@@ -74,7 +76,7 @@ describe("planNotifications trigger rules", () => {
       {},
       { cooldownMs: 30 * MIN },
     );
-    expect(plan.counts).toEqual({ delivered: 1, suppressed: 2 });
+    expect(plan.counts).toEqual({ delivered: 1, suppressed: 2, silenced: 0 });
     expect(plan.suppressed[0]).toEqual({
       scope: "global",
       kind: "firing",
@@ -94,7 +96,7 @@ describe("planNotifications trigger rules", () => {
       {},
       { cooldownMs: 30 * MIN },
     );
-    expect(plan.counts).toEqual({ delivered: 2, suppressed: 0 });
+    expect(plan.counts).toEqual({ delivered: 2, suppressed: 0, silenced: 0 });
   });
 
   it("notifies recovery once and ignores repeat resolved / ok", () => {
@@ -145,7 +147,7 @@ describe("planNotifications trigger rules", () => {
       transition("ok", "firing", T0 + MIN, billing),
       transition("firing", "firing", T0 + 2 * MIN, billing),
     ]);
-    expect(plan.counts).toEqual({ delivered: 2, suppressed: 1 });
+    expect(plan.counts).toEqual({ delivered: 2, suppressed: 1, silenced: 0 });
     expect(plan.suppressed[0].scope).toBe(billing);
   });
 
@@ -156,12 +158,13 @@ describe("planNotifications trigger rules", () => {
       [transition("firing", "firing", T0 + 10 * MIN)],
       first.state,
     );
-    expect(second.counts).toEqual({ delivered: 0, suppressed: 1 });
+    expect(second.counts).toEqual({ delivered: 0, suppressed: 1, silenced: 0 });
     expect(JSON.stringify(first.state)).toBe(frozen);
     expect(second.state.global).toEqual({
       lastNotifiedAt: { firing: T0 },
       delivered: 1,
       suppressed: 1,
+      silenced: 0,
     });
   });
 
@@ -171,7 +174,7 @@ describe("planNotifications trigger rules", () => {
       {},
       { cooldownMs: 0 },
     );
-    expect(plan.counts).toEqual({ delivered: 2, suppressed: 0 });
+    expect(plan.counts).toEqual({ delivered: 2, suppressed: 0, silenced: 0 });
   });
 });
 
@@ -189,7 +192,7 @@ describe("planNotifications validation", () => {
       /dashboardUrl/,
     );
     expect(() =>
-      planNotifications([], { global: { lastNotifiedAt: {}, delivered: -1, suppressed: 0 } }),
+      planNotifications([], { global: { lastNotifiedAt: {}, delivered: -1, suppressed: 0, silenced: 0 } }),
     ).toThrow(/malformed prior state/);
   });
 });
@@ -287,5 +290,211 @@ describe("sink dispatch", () => {
       T0,
     );
     expect(t).toEqual({ scope: "global", from: "ok", to: "firing", at: T0, evidence: evidence() });
+  });
+});
+
+describe("planNotifications silences", () => {
+  const maintenance = createSilence({
+    id: "maint-billing",
+    matcher: { scopes: ["global"] },
+    startsAt: T0,
+    endsAt: T0 + 60 * MIN,
+    createdBy: "on-call",
+    reason: "provider maintenance",
+  });
+
+  it("suppresses firing inside a silence while alert state still advances", () => {
+    const lifecycle = advanceAlertState("ok", evidence());
+    expect(lifecycle.state).toBe("firing"); // state is never silenced
+    const plan = planNotifications([transition("ok", "firing", T0 + 10 * MIN)], {}, {
+      silences: [maintenance],
+    });
+    expect(plan.counts).toEqual({ delivered: 0, suppressed: 1, silenced: 1 });
+    expect(plan.suppressed[0]).toEqual({
+      scope: "global",
+      kind: "firing",
+      at: T0 + 10 * MIN,
+      reason: "silence",
+      silenceId: "maint-billing",
+      silenceEndsAt: T0 + 60 * MIN,
+      retryAfterMs: 50 * MIN,
+    });
+    expect(plan.state.global).toEqual({
+      lastNotifiedAt: {},
+      delivered: 0,
+      suppressed: 1,
+      silenced: 1,
+    });
+  });
+
+  it("delivers at exactly the silence expiry, with no phantom cooldown", () => {
+    const plan = planNotifications(
+      [
+        transition("ok", "firing", T0 + 59 * MIN),
+        transition("firing", "firing", T0 + 60 * MIN),
+      ],
+      {},
+      { silences: [maintenance], cooldownMs: 30 * MIN },
+    );
+    expect(plan.notifications.map((n) => n.at)).toEqual([T0 + 60 * MIN]);
+    expect(plan.counts).toEqual({ delivered: 1, suppressed: 1, silenced: 1 });
+  });
+
+  it("does not suppress a scope the silence does not match", () => {
+    const billing = "https://hooks.acme.example/billing";
+    const plan = planNotifications([transition("ok", "firing", T0 + MIN, billing)], {}, {
+      silences: [maintenance],
+    });
+    expect(plan.counts).toEqual({ delivered: 1, suppressed: 0, silenced: 0 });
+  });
+
+  it("distinguishes silence suppression from cooldown suppression", () => {
+    const plan = planNotifications(
+      [
+        transition("ok", "firing", T0 - 10 * MIN), // delivered, starts cooldown
+        transition("firing", "firing", T0 + 5 * MIN), // both gates apply: silence wins
+        transition("firing", "firing", T0 + 65 * MIN), // silence over, cooldown over
+      ],
+      {},
+      { silences: [maintenance], cooldownMs: 30 * MIN },
+    );
+    expect(plan.suppressed.map((s) => s.reason)).toEqual(["silence"]);
+    expect(plan.notifications).toHaveLength(2);
+    const cooldownOnly = planNotifications(
+      [transition("ok", "firing", T0), transition("firing", "firing", T0 + 5 * MIN)],
+      {},
+      { cooldownMs: 30 * MIN },
+    );
+    expect(cooldownOnly.suppressed[0].reason).toBe("cooldown");
+    expect(cooldownOnly.counts.silenced).toBe(0);
+  });
+
+  it("suppresses escalated too, and resolved by default while closing the episode", () => {
+    const plan = planNotifications(
+      [
+        transition("ok", "firing", T0 - 40 * MIN),
+        transition("firing", "escalated", T0 + 5 * MIN),
+        transition("escalated", "resolved", T0 + 10 * MIN),
+        transition("resolved", "firing", T0 + 65 * MIN),
+      ],
+      {},
+      { silences: [maintenance], cooldownMs: 30 * MIN },
+    );
+    expect(plan.notifications.map((n) => n.kind)).toEqual(["firing", "firing"]);
+    expect(plan.suppressed.map((s) => [s.kind, s.reason])).toEqual([
+      ["escalated", "silence"],
+      ["resolved", "silence"],
+    ]);
+    expect(plan.counts.silenced).toBe(2);
+  });
+
+  it("delivers resolved mid-silence when silenceResolved is false", () => {
+    const plan = planNotifications(
+      [
+        transition("ok", "firing", T0 + 5 * MIN),
+        transition("firing", "resolved", T0 + 10 * MIN),
+      ],
+      {},
+      { silences: [maintenance], silenceResolved: false },
+    );
+    expect(plan.notifications.map((n) => n.kind)).toEqual(["resolved"]);
+    expect(plan.counts).toEqual({ delivered: 1, suppressed: 1, silenced: 1 });
+  });
+
+  it("matches by alert name and labels when the silence declares them", () => {
+    const labelled = createSilence({
+      id: "payments-team",
+      matcher: { alertNames: ["slo-burn-rate"], labels: { team: "payments" } },
+      startsAt: T0,
+      endsAt: T0 + 60 * MIN,
+      createdBy: "on-call",
+      reason: "payments deploy freeze",
+    });
+    const withLabels = transition("ok", "firing", T0 + MIN);
+    withLabels.labels = { team: "payments" };
+    const otherTeam = transition("ok", "firing", T0 + 2 * MIN);
+    otherTeam.labels = { team: "growth" };
+    const plan = planNotifications([withLabels, otherTeam], {}, { silences: [labelled] });
+    expect(plan.counts).toEqual({ delivered: 1, suppressed: 1, silenced: 1 });
+    expect(plan.notifications[0].at).toBe(T0 + 2 * MIN);
+  });
+
+  it("attributes maintenance-window suppressions and summarises the window", () => {
+    const { window, silences } = createMaintenanceWindow({
+      id: "maint-night",
+      startsAt: T0,
+      endsAt: T0 + 120 * MIN,
+      createdBy: "on-call",
+      reason: "database upgrade",
+    });
+    const transitions = [
+      transition("ok", "firing", T0 + 10 * MIN),
+      transition("firing", "escalated", T0 + 20 * MIN),
+      transition("escalated", "resolved", T0 + 90 * MIN),
+      transition("resolved", "firing", T0 + 130 * MIN),
+    ];
+    const plan = planNotifications(transitions, {}, { silences });
+    expect(plan.suppressed.every((s) => s.maintenanceWindowId === "maint-night")).toBe(true);
+    const summary = summarizeMaintenanceWindow(window, transitions, plan);
+    expect(summary).toEqual({
+      windowId: "maint-night",
+      startsAt: T0,
+      endsAt: T0 + 120 * MIN,
+      transitionsInWindow: 3,
+      firingTransitions: 1,
+      escalatedTransitions: 1,
+      resolvedTransitions: 1,
+      scopesAffected: ["global"],
+      silencedNotifications: 3,
+      deliveredInWindow: 0,
+    });
+    // After the window the same alert pages again: auto-release.
+    expect(plan.notifications.map((n) => n.at)).toEqual([T0 + 130 * MIN]);
+  });
+
+  it("rejects malformed silences instead of silently ignoring them", () => {
+    expect(() =>
+      planNotifications([], {}, {
+        silences: [{ ...maintenance, endsAt: maintenance.startsAt }],
+      }),
+    ).toThrow(/endsAt/);
+    expect(() =>
+      planNotifications([], {}, { silences: [maintenance, maintenance] }),
+    ).toThrow(/duplicate silence id/);
+  });
+
+  it("reads prior state written before silences existed", () => {
+    const legacy = {
+      global: { lastNotifiedAt: { firing: T0 }, delivered: 1, suppressed: 0 },
+    } as never;
+    const plan = planNotifications([transition("firing", "firing", T0 + 40 * MIN)], legacy);
+    expect(plan.counts.delivered).toBe(1);
+    expect(plan.state.global.silenced).toBe(0);
+  });
+});
+
+describe("silenced resolved episode reset", () => {
+  it("a silenced resolved resets clocks so a refire at expiry pages inside the old cooldown", () => {
+    const short = createSilence({
+      id: "short-window",
+      matcher: { scopes: ["global"] },
+      startsAt: T0,
+      endsAt: T0 + 10 * MIN,
+      createdBy: "on-call",
+      reason: "brief maintenance",
+    });
+    const plan = planNotifications(
+      [
+        transition("ok", "firing", T0 - 5 * MIN),
+        transition("firing", "resolved", T0 + 5 * MIN),
+        transition("resolved", "firing", T0 + 10 * MIN),
+      ],
+      {},
+      { silences: [short], cooldownMs: 30 * MIN },
+    );
+    // Without the reset, the refire would be cooldown-suppressed
+    // (15m since the firing page, inside the 30m cooldown).
+    expect(plan.notifications.map((n) => n.kind)).toEqual(["firing", "firing"]);
+    expect(plan.suppressed.map((s) => s.reason)).toEqual(["silence"]);
   });
 });

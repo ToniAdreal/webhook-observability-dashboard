@@ -15,9 +15,11 @@ import {
   planNotifications,
   transitionFromLifecycle,
 } from "./lib/notifications";
+import { createMaintenanceWindow, createSilence, type AlertSilence } from "./lib/silences";
 import { emptySnapshot, incidentSnapshot } from "./fixtures";
 import { AlertPanel } from "./components/AlertPanel";
 import { NotificationPanel } from "./components/NotificationPanel";
+import { SilencePanel } from "./components/SilencePanel";
 import { EndpointTable } from "./components/EndpointTable";
 import { Sparkline } from "./components/Sparkline";
 
@@ -29,6 +31,53 @@ const DATASETS: Record<Dataset, { label: string; snapshot: DeliveryStatsSnapshot
   incident: { label: "Incident fixture", snapshot: incidentSnapshot },
   empty: { label: "Empty snapshot", snapshot: emptySnapshot },
 };
+
+/**
+ * Demo silences around the fixture's 14:00 UTC evaluation: an
+ * active billing maintenance silence (billing is
+ * insufficient-data, so its verdict still shows — silences hold
+ * pages, not state), an alerts silence expiring soon, an expired
+ * orders silence, and tonight's all-scopes maintenance window.
+ * None of them matches the global scope, so the global firing
+ * page still delivers — scope matching, demonstrated live.
+ */
+function demoSilences(evaluatedAt: number): AlertSilence[] {
+  const minute = 60_000;
+  const tonight = createMaintenanceWindow({
+    id: "maint-tonight",
+    startsAt: evaluatedAt + 8 * 60 * minute,
+    endsAt: evaluatedAt + 9 * 60 * minute,
+    createdBy: "on-call",
+    reason: "database upgrade",
+  });
+  return [
+    createSilence({
+      id: "billing-provider-maintenance",
+      matcher: { scopes: ["https://hooks.acme.example/billing"] },
+      startsAt: evaluatedAt - 60 * minute,
+      endsAt: evaluatedAt + 60 * minute,
+      createdBy: "on-call",
+      reason: "billing provider maintenance",
+    }),
+    createSilence({
+      id: "alerts-deploy-freeze",
+      matcher: { scopes: ["https://hooks.acme.example/alerts"] },
+      startsAt: evaluatedAt - 15 * minute,
+      endsAt: evaluatedAt + 20 * minute,
+      createdBy: "release-manager",
+      reason: "deploy freeze",
+    }),
+    createSilence({
+      id: "orders-morning-work",
+      matcher: { scopes: ["https://hooks.acme.example/orders"] },
+      startsAt: evaluatedAt - 6 * 60 * minute,
+      endsAt: evaluatedAt - 5 * 60 * minute,
+      createdBy: "on-call",
+      reason: "orders endpoint certificate rotation",
+    }),
+    ...tonight.silences,
+  ];
+}
 
 function timeLabel(at: number): string {
   return new Date(at).toISOString().slice(11, 16);
@@ -49,12 +98,13 @@ export default function App() {
   // them to the in-memory outbox sink. A real deployment would
   // thread planner state across snapshots and POST payloads to a
   // Slack webhook instead.
+  const silences = useMemo(() => demoSilences(alerts.evaluatedAt), [alerts]);
   const notificationPlan = useMemo(() => {
     const transitions = [alerts.global, ...alerts.endpoints].map((alert) =>
       transitionFromLifecycle(advanceAlertState(null, alert), alerts.evaluatedAt),
     );
-    return planNotifications(transitions);
-  }, [alerts]);
+    return planNotifications(transitions, {}, { silences });
+  }, [alerts, silences]);
   const outbox = useMemo(() => {
     const box = new MemoryNotificationOutbox();
     for (const n of notificationPlan.notifications) box.deliver(n);
@@ -152,6 +202,12 @@ export default function App() {
             plan={notificationPlan}
             delivered={outbox.notifications}
             cooldownMs={DEFAULT_COOLDOWN_MS}
+          />
+
+          <SilencePanel
+            silences={silences}
+            now={alerts.evaluatedAt}
+            silencedCount={notificationPlan.counts.silenced}
           />
 
           <section className="panel" aria-labelledby="trend-heading">

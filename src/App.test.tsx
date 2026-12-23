@@ -71,13 +71,36 @@ describe("Hookscope dashboard (incident fixture)", () => {
   it("delivers the global firing notification to the outbox panel", () => {
     render(<App />);
     expect(screen.getByRole("heading", { name: "Alert notifications" })).toBeInTheDocument();
-    expect(screen.getByText(/1 delivered to the in-memory outbox · 0 suppressed/)).toBeInTheDocument();
+    expect(screen.getByText(/1 delivered to the in-memory outbox · 0 suppressed by the 30m cooldown · 0 silenced/)).toBeInTheDocument();
     const list = screen.getByRole("list", { name: "Delivered alert notifications" });
     const items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(1);
     expect(items[0]).toHaveAttribute("data-kind", "firing");
     expect(items[0]).toHaveTextContent("[FIRING] All endpoints");
     expect(items[0]).toHaveTextContent("14.3×");
+  });
+
+  it("renders silences by lifecycle bucket without hiding alert state", () => {
+    const { container } = render(<App />);
+    expect(
+      screen.getByRole("heading", { name: "Alert silences & maintenance windows" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 active · 1 expiring soon · 1 scheduled · 1 expired · 0 notifications silenced/),
+    ).toBeInTheDocument();
+    const billing = container.querySelector('[data-silence="billing-provider-maintenance"]');
+    expect(billing).toHaveAttribute("data-status", "active");
+    expect(billing).toHaveTextContent("billing provider maintenance");
+    const tonight = container.querySelector('[data-silence="maint-tonight:all"]');
+    expect(tonight).toHaveAttribute("data-status", "scheduled");
+    expect(tonight).toHaveTextContent("maintenance window maint-tonight");
+    const expired = container.querySelector('[data-silence="orders-morning-work"]');
+    expect(expired).toHaveAttribute("data-status", "expired");
+    // The silenced billing scope still shows its real alert verdict.
+    const billingAlert = container.querySelector(
+      '[data-scope="https://hooks.acme.example/billing"]',
+    );
+    expect(billingAlert).toHaveAttribute("data-status", "insufficient-data");
   });
 
   it("switches to the empty snapshot and shows the no-traffic state", async () => {

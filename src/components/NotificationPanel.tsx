@@ -25,9 +25,10 @@ export function NotificationPanel({
     <section className="panel" aria-labelledby="notifications-heading">
       <h2 id="notifications-heading">Alert notifications</h2>
       <p className="alert-meta">
-        {delivered.length} delivered to the in-memory outbox · {plan.counts.suppressed} suppressed
-        by the {Math.round(cooldownMs / 60_000)}m cooldown · Slack-shaped payloads, no real
-        delivery in this demo
+        {delivered.length} delivered to the in-memory outbox ·{" "}
+        {plan.counts.suppressed - plan.counts.silenced} suppressed by the{" "}
+        {Math.round(cooldownMs / 60_000)}m cooldown · {plan.counts.silenced} silenced ·
+        Slack-shaped payloads, no real delivery in this demo
       </p>
       {delivered.length === 0 ? (
         <p className="alert-reason">

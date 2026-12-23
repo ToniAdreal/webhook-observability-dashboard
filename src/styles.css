@@ -359,3 +359,43 @@ body {
 .notification-time {
   color: var(--muted);
 }
+
+.silence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.silence-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.silence-main {
+  flex: 1;
+  min-width: 240px;
+  display: grid;
+  gap: 2px;
+}
+
+.silence-scope {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.silence-reason {
+  color: var(--muted);
+}
+
+.silence-time {
+  color: var(--muted);
+  white-space: nowrap;
+}
