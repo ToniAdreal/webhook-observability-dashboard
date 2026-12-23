@@ -37,7 +37,7 @@ describe("Hookscope dashboard (incident fixture)", () => {
 
   it("lists the most recent failures newest first", () => {
     render(<App />);
-    const list = screen.getByRole("list");
+    const list = screen.getByRole("list", { name: "Most recent failures" });
     const items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(5);
     expect(items[0]).toHaveTextContent("evt-bill-1045");
@@ -66,6 +66,18 @@ describe("Hookscope dashboard (incident fixture)", () => {
     expect(alerts).toHaveTextContent("dual-window rule holds the page");
     const orders = container.querySelector('[data-scope="https://hooks.acme.example/orders"]');
     expect(orders).toHaveAttribute("data-status", "ok");
+  });
+
+  it("delivers the global firing notification to the outbox panel", () => {
+    render(<App />);
+    expect(screen.getByRole("heading", { name: "Alert notifications" })).toBeInTheDocument();
+    expect(screen.getByText(/1 delivered to the in-memory outbox · 0 suppressed/)).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Delivered alert notifications" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveAttribute("data-kind", "firing");
+    expect(items[0]).toHaveTextContent("[FIRING] All endpoints");
+    expect(items[0]).toHaveTextContent("14.3×");
   });
 
   it("switches to the empty snapshot and shows the no-traffic state", async () => {

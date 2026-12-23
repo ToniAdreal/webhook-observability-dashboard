@@ -1,6 +1,6 @@
 # webhook-observability-dashboard
 
-**Hookscope** — a webhook delivery observability dashboard built with **React + Vite + TypeScript**. It renders delivery health from a stats snapshot: overall success rate, retrying vs dead-lettered counts, per-endpoint health, an hourly success-rate sparkline, the most recent failures, and multi-window SLO burn-rate alerts that page only when both a short and a long window burn above threshold.
+**Hookscope** — a webhook delivery observability dashboard built with **React + Vite + TypeScript**. It renders delivery health from a stats snapshot: overall success rate, retrying vs dead-lettered counts, per-endpoint health, an hourly success-rate sparkline, the most recent failures, multi-window SLO burn-rate alerts that page only when both a short and a long window burn above threshold, and cooldown-aware alert notification dispatch with Slack-shaped payloads.
 
 The snapshot shape deliberately matches the outbox observability surface of the sibling state-machine repos (`escrow-state-machine-ts`, `dataquest-task-lifecycle`), so the dashboard reads the same numbers those systems already produce.
 
@@ -11,6 +11,7 @@ The snapshot shape deliberately matches the outbox observability surface of the 
 - **Snapshot cross-check** — the declared outbox stats (`size / pending / deadLettered / totalAttempts`) are re-derived from the tracked entries and compared. A snapshot that disagrees with itself renders a visible warning instead of silently wrong numbers.
 - **Explainable endpoint health** — `failing` (≥3 failures in a row right now, or a dead letter while still failing), `degraded` (rate under 95%, a trailing failure, or a recovered dead letter), `healthy`, `unknown` (in the outbox but no attempts in window). Worst first, so the incident is the first row.
 - **Multi-window SLO burn-rate alerts** — a pure alerting engine (`src/lib/alerts.ts`) computes error-budget burn rates over 1h and 6h windows per endpoint and globally, and fires only when both windows burn above threshold. Sparse windows report `insufficient-data` instead of paging on one sample, and a lifecycle reducer (`advanceAlertState`) carries firing → resolved transitions with their window evidence.
+- **Alert notification dispatch** — a pure planner (`src/lib/notifications.ts`) turns alert lifecycle transitions into deliveries: entering `firing` notifies, repeat firing inside the cooldown (default 30m) is suppressed and counted, `escalated` bypasses the firing cooldown, and `resolved` notifies once and closes the episode. Payloads are Slack-shaped (plain-text fallback + Block Kit evidence blocks, golden-tested) and delivery goes through an injected sink — an in-memory outbox in the demo, a Slack webhook POST in a real deployment.
 - **Fail-closed input validation** — `validateSnapshot()` rejects malformed JSON with a `TypeError` naming the offending path (`attempts[3].ok`), because rendering half-valid observability data during an incident is worse than rendering an error.
 
 ## The bundled incident fixture
@@ -70,6 +71,20 @@ One window makes a poor pager, so the engine follows multi-window practice: it f
 
 Billing is the instructive row: its 6h burn is extreme and the health table correctly marks it failing on consecutive failures, but the alert engine refuses to page on a one-sample hour. The global alert fires instead, on evidence that can carry the verdict. For streaming callers, `advanceAlertState(previous, evaluation)` folds each new snapshot into a firing/resolved lifecycle: an ok evaluation resolves a firing alert, and an insufficient-data evaluation holds it — absence of evidence is not recovery.
 
+## Alert notifications
+
+An alert panel nobody is paged from is a dashboard, not an alerting system. `planNotifications(transitions, priorState, options)` is the pure planner between the lifecycle reducer and a human: it takes chronological transitions (adapt reducer output with `transitionFromLifecycle`), the per-scope state left by earlier batches, and returns the notifications to deliver, the ones suppressed, and the next state. The input state is never mutated, so a streaming caller threads `plan.state` from snapshot to snapshot.
+
+| Transition | Notification |
+| --- | --- |
+| → `firing` | Delivered; repeat firing evaluations re-notify only after the cooldown (default 30m, `cooldownMs`) and are suppressed + counted inside it |
+| → `escalated` | Delivered immediately — never blocked by the firing cooldown; repeat escalations carry their own cooldown |
+| `firing`/`escalated` → `resolved` | Delivered once; closes the episode and resets the firing/escalated cooldown clocks, so a new episode pages at once |
+| → `ok` / `insufficient-data` | Never — sparse data neither pages nor announces a recovery it cannot evidence |
+
+Each delivery carries a Slack-shaped payload: a `[FIRING] All endpoints — burn rate 1h 14.3× (1/7 failed) · 6h 22.0× (11/50 failed)` fallback line plus Block Kit blocks with scope, both windows' evidence, the engine's reason, and a dashboard link (`dashboardUrl`, placeholder `.example` by default). `dispatchNotifications(plan, sink)` delivers sequentially through an injected `NotificationSink`; sink errors propagate and stop the batch. The demo sink is `MemoryNotificationOutbox`, rendered as the outbox panel under the alert panel — on the incident fixture it holds exactly one delivery, the global firing page (billing is insufficient-data and never notifies).
+
+Worked planner example (one scope, 30m cooldown): firing at 14:00 delivers; still firing at 14:10 is suppressed (`retryAfterMs` 20m, suppression counted in state); escalated at 14:15 delivers despite the firing cooldown; resolved at 14:40 delivers and resets the clocks, so a refire at 14:50 pages immediately as a new episode.
 
 ## Architecture
 
@@ -80,6 +95,8 @@ flowchart LR
   Stats --> Summary[Summary cards]
   Validate --> Alerts[src/lib/alerts.ts<br/>SLO burn-rate engine]
   Alerts --> Panel[SLO alert panel]
+  Alerts --> Notify[src/lib/notifications.ts<br/>cooldown planner + Slack payloads]
+  Notify --> Outbox[Notification outbox panel<br/>in-memory sink]
   Stats --> Spark[Sparkline<br/>hourly buckets]
   Stats --> Table[Endpoint health table]
   Stats --> Failures[Recent failures]
@@ -98,11 +115,11 @@ npm run dev     # local dev server
 
 - **Static fixture, no live connection.** The bundled data is a hand-built incident scenario, not production traffic. The live adaptation point is documented above but not wired.
 - **Health thresholds are heuristics**, chosen to be explainable in an incident review (95% rate, 3-in-a-row), not tuned against real traffic. They are constants in one function, easy to change.
-- **Static alert evaluation, not a paging system.** Alerts are evaluated once per snapshot at its `generatedAt` instant; there is no streaming evaluation, notification delivery, silencing, or escalation. The lifecycle reducer is the seam a streaming caller would drive per snapshot.
+- **Static alert evaluation, demo notification sink.** Alerts are evaluated once per snapshot at its `generatedAt` instant; there is no streaming evaluation or silencing. The notification planner, cooldown rules, and Slack-shaped payloads are real and tested, but the demo sink is an in-memory outbox — no Slack message, email, or page is actually sent. A real deployment threads planner state across snapshots and implements the sink as a webhook POST; `escalated` is a transition state callers may layer on, not something the burn-rate engine emits by itself.
 - **Alert defaults are webhook-scale heuristics.** A 2-sample floor for the 1h window suits low-volume senders where the 6h window carries the statistical mass; high-traffic senders should raise `minShortSamples`/`minLongSamples` and retune `burnThreshold` against their own paging history. The defaults are constants in one options object, not tuned against production traffic.
 - **Client-side only.** There is no auth and no persistence; this is a read-only observability view, not an incident-management system.
 - **Hourly buckets are fixed** in the demo shell (`BUCKET_MS` in `App.tsx`); the bucketing function itself takes any width and is tested at boundaries.
 
 ## Tests
 
-`npm test` runs 61 tests covering: success-rate denominator and empty-window semantics, outbox derivation at the `maxAttempts` boundary, declared-vs-derived cross-check mismatches, endpoint health classification (sustained 5xx, recovery reset, outbox-only endpoints, dead-letter escalation), epoch-aligned bucketing with gap filling, sparkline geometry, deterministic recent-failure ordering, snapshot validation error paths, fixture internal consistency, SLO burn-rate math against hand-computed values, the dual-window firing rule (both-over fires, single-window holds, exact-threshold boundary), sparse-window guards, the firing/resolved lifecycle reducer, fixture alert verdicts, and React Testing Library rendering (KPIs, failing-row highlight, sparkline labelling, SLO panel verdicts, dataset switching to the empty state).
+`npm test` runs 77 tests covering: success-rate denominator and empty-window semantics, outbox derivation at the `maxAttempts` boundary, declared-vs-derived cross-check mismatches, endpoint health classification (sustained 5xx, recovery reset, outbox-only endpoints, dead-letter escalation), epoch-aligned bucketing with gap filling, sparkline geometry, deterministic recent-failure ordering, snapshot validation error paths, fixture internal consistency, SLO burn-rate math against hand-computed values, the dual-window firing rule (both-over fires, single-window holds, exact-threshold boundary), sparse-window guards, the firing/resolved lifecycle reducer, fixture alert verdicts, notification trigger/cooldown/escalation/recovery rules with suppression counting, the golden Slack payload, sink dispatch order and error propagation, and React Testing Library rendering (KPIs, failing-row highlight, sparkline labelling, SLO panel verdicts, notification outbox delivery, dataset switching to the empty state).

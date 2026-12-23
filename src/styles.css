@@ -331,3 +331,31 @@ body {
   color: var(--muted);
   font-size: 13px;
 }
+
+.notification-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.notification-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.notification-text {
+  flex: 1;
+  min-width: 240px;
+}
+
+.notification-time {
+  color: var(--muted);
+}

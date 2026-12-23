@@ -4,6 +4,8 @@
 
 ### Added
 
+- Alert notification dispatch (`src/lib/notifications.ts`): pure cooldown-aware planner over alert lifecycle transitions — entering firing notifies, repeat firing inside the 30m cooldown is suppressed and counted, escalation bypasses the firing cooldown, resolved notifies once and resets the episode clocks; Slack-shaped payloads (fallback line + Block Kit evidence blocks, golden-tested), injected sink interface with an in-memory outbox for the demo and sequential `dispatchNotifications` with error propagation. The dashboard gains a notification outbox panel; on the incident fixture it holds the single global firing delivery.
+
 - Multi-window SLO burn-rate alerting (`src/lib/alerts.ts`): pure burn-rate engine over 1h/6h windows with a dual-window firing rule, sparse-data guards (`insufficient-data` instead of paging on thin samples), per-endpoint and global verdicts with window evidence, and a firing/resolved lifecycle reducer. The dashboard gains an SLO alert panel (firing scopes highlighted with burn rates and evidence); on the incident fixture the global scope fires (1h 14.3×, 6h 22.0×) while billing is held as insufficient-data and the recovered alerts endpoint stays ok under the dual-window rule.
 
 - Hookscope dashboard (React + Vite + TypeScript): success-rate / attempts / retrying / dead-lettered summary cards, hourly success-rate sparkline, per-endpoint health table (worst first), most-recent-failures list, and a dataset switcher between the incident fixture and an empty snapshot.

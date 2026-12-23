@@ -8,9 +8,16 @@ import {
   summarizeAttempts,
   type DeliveryStatsSnapshot,
 } from "./lib/stats";
-import { evaluateSloAlerts } from "./lib/alerts";
+import { advanceAlertState, evaluateSloAlerts } from "./lib/alerts";
+import {
+  DEFAULT_COOLDOWN_MS,
+  MemoryNotificationOutbox,
+  planNotifications,
+  transitionFromLifecycle,
+} from "./lib/notifications";
 import { emptySnapshot, incidentSnapshot } from "./fixtures";
 import { AlertPanel } from "./components/AlertPanel";
+import { NotificationPanel } from "./components/NotificationPanel";
 import { EndpointTable } from "./components/EndpointTable";
 import { Sparkline } from "./components/Sparkline";
 
@@ -37,6 +44,22 @@ export default function App() {
   const failures = useMemo(() => recentFailures(snapshot.attempts, 5), [snapshot]);
   const crossCheck = useMemo(() => crossCheckOutbox(snapshot), [snapshot]);
   const alerts = useMemo(() => evaluateSloAlerts(snapshot), [snapshot]);
+  // Notification demo: fold this snapshot's verdicts through the
+  // lifecycle reducer, plan deliveries (cooldown-aware), and hand
+  // them to the in-memory outbox sink. A real deployment would
+  // thread planner state across snapshots and POST payloads to a
+  // Slack webhook instead.
+  const notificationPlan = useMemo(() => {
+    const transitions = [alerts.global, ...alerts.endpoints].map((alert) =>
+      transitionFromLifecycle(advanceAlertState(null, alert), alerts.evaluatedAt),
+    );
+    return planNotifications(transitions);
+  }, [alerts]);
+  const outbox = useMemo(() => {
+    const box = new MemoryNotificationOutbox();
+    for (const n of notificationPlan.notifications) box.deliver(n);
+    return box;
+  }, [notificationPlan]);
   const hasTraffic = summary.total > 0;
 
   return (
@@ -125,6 +148,12 @@ export default function App() {
 
           <AlertPanel report={alerts} />
 
+          <NotificationPanel
+            plan={notificationPlan}
+            delivered={outbox.notifications}
+            cooldownMs={DEFAULT_COOLDOWN_MS}
+          />
+
           <section className="panel" aria-labelledby="trend-heading">
             <h2 id="trend-heading">Success rate by hour (UTC)</h2>
             <Sparkline buckets={buckets} />
@@ -140,7 +169,7 @@ export default function App() {
             {failures.length === 0 ? (
               <p>No failed attempts in this snapshot.</p>
             ) : (
-              <ul className="failure-list">
+              <ul className="failure-list" aria-label="Most recent failures">
                 {failures.map((f) => (
                   <li key={`${f.endpoint}-${f.eventId}-${f.at}`}>
                     <span className="failure-time">{timeLabel(f.at)} UTC</span>
