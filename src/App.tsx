@@ -16,10 +16,12 @@ import {
   transitionFromLifecycle,
 } from "./lib/notifications";
 import { createMaintenanceWindow, createSilence, type AlertSilence } from "./lib/silences";
+import { DEFAULT_GROUP_WINDOW_MS, groupAlerts, listIncidents } from "./lib/grouping";
 import { emptySnapshot, incidentSnapshot } from "./fixtures";
 import { AlertPanel } from "./components/AlertPanel";
 import { NotificationPanel } from "./components/NotificationPanel";
 import { SilencePanel } from "./components/SilencePanel";
+import { IncidentPanel } from "./components/IncidentPanel";
 import { EndpointTable } from "./components/EndpointTable";
 import { Sparkline } from "./components/Sparkline";
 
@@ -110,6 +112,22 @@ export default function App() {
     for (const n of notificationPlan.notifications) box.deliver(n);
     return box;
   }, [notificationPlan]);
+  // Incident grouping demo: fold this snapshot's firing scopes
+  // into fingerprint groups. A streaming caller would feed
+  // every evaluation's events through groupAlerts and thread
+  // the state, so same-source repeats suppress instead of
+  // paging per event.
+  const incidents = useMemo(() => {
+    const events = [alerts.global, ...alerts.endpoints]
+      .filter((alert) => alert.status === "firing")
+      .map((alert) => ({
+        scope: alert.scope,
+        kind: "firing" as const,
+        at: alerts.evaluatedAt,
+      }));
+    const grouped = groupAlerts(events);
+    return listIncidents(grouped.state, alerts.evaluatedAt);
+  }, [alerts]);
   const hasTraffic = summary.total > 0;
 
   return (
@@ -209,6 +227,8 @@ export default function App() {
             now={alerts.evaluatedAt}
             silencedCount={notificationPlan.counts.silenced}
           />
+
+          <IncidentPanel incidents={incidents} groupWindowMs={DEFAULT_GROUP_WINDOW_MS} />
 
           <section className="panel" aria-labelledby="trend-heading">
             <h2 id="trend-heading">Success rate by hour (UTC)</h2>

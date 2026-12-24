@@ -103,6 +103,22 @@ describe("Hookscope dashboard (incident fixture)", () => {
     expect(billingAlert).toHaveAttribute("data-status", "insufficient-data");
   });
 
+  it("renders the global firing alert as one grouped incident", () => {
+    const { container } = render(<App />);
+    expect(
+      screen.getByRole("heading", { name: "Alert incidents (fingerprint grouping)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 active incident · 0 repeats suppressed by storm grouping · 15m sliding window/),
+    ).toBeInTheDocument();
+    const rows = container.querySelectorAll("[data-incident]");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute("data-status", "active");
+    expect(rows[0]).toHaveTextContent("All endpoints");
+    expect(rows[0]).toHaveTextContent("fingerprint");
+    expect(rows[0]).toHaveTextContent("1 event · 0 suppressed · 1 notification");
+  });
+
   it("switches to the empty snapshot and shows the no-traffic state", async () => {
     const user = userEvent.setup();
     render(<App />);
